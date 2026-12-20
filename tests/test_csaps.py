@@ -75,6 +75,8 @@ def test_shortcut_output(data, tolist):
 
     smoothed_data = csaps(x, y, xi, normalizedsmooth=True)
     assert isinstance(smoothed_data, AutoSmoothingResult)
+    replay = csaps(x, y, xi, smooth=smoothed_data.smooth)
+    np.testing.assert_allclose(replay, smoothed_data.values)
 
     sp = csaps(x, y, normalizedsmooth=True)
     assert isinstance(sp, sp_cls)
