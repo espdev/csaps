@@ -157,8 +157,8 @@ def csaps(
             - float value in the range ``[0, 1]`` for univariate/multivariate ``ydata`` case
             - the sequence of float in the range ``[0, 1]`` or None for nd-gridded ``ydata`` case
 
-        If this argument was not set or None or sequence with None-items, the function will return
-        named tuple :class:`AutoSmoothingResult` with computed smoothed data values and smoothing factor value(s).
+        Omit ``smooth`` or use ``None`` to choose the factor automatically. For gridded
+        data, use ``None`` for each axis whose factor should be chosen automatically.
 
     axis : [*Optional*] int
         The ``ydata`` axis. Axis along which ``ydata`` is assumed to be varying.
@@ -177,14 +177,22 @@ def csaps(
     -------
 
     yidata : np.ndarray
-        Smoothed data values if ``xidata`` and ``smooth`` were set.
+        Smoothed data values when ``xidata`` is given and all smoothing
+        factors are specified explicitly.
 
     autosmoothing_result : AutoSmoothingResult
-        The named tuple object with two fileds:
+        The named tuple object with two fields:
             - 'values' -- smoothed data values
             - 'smooth' -- computed smoothing factor
 
-        This result will be returned if ``xidata`` was set and ``smooth`` was not set.
+        This result is returned when ``xidata`` is given and at least one
+        smoothing factor is automatic.
+
+        The returned ``smooth`` contains the effective factor or, for gridded
+        data, one factor per axis. To reproduce the fit on the same data
+        with the same weights, pass the returned value as ``smooth`` and leave
+        ``normalizedsmooth=False``. This avoids normalizing the factors twice
+        if the original call used ``normalizedsmooth=True``.
 
     ssp_obj : ISmoothingSpline
         Smoothing spline object if ``xidata`` was not set:
