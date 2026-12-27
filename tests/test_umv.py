@@ -250,6 +250,56 @@ def test_big_vectorized():
     csaps.CubicSmoothingSpline(x, y)(xi)
 
 
+@pytest.mark.parametrize('smooth', [0.0, 0.5, 0.99])
+def test_close_knot_on_fitted_curve(smooth):
+    x = np.arange(6.0)
+    y = np.array([0.0, 1.0, 2.0, 4.0, 9.0, 8.0])
+    weights = np.array([1.0, 2.0, 3.0, 1.0, 1.0, 1.0])
+    original = csaps.CubicSmoothingSpline(x, y, weights=weights, smooth=smooth)
+
+    # A new sample on the fitted curve adds zero residual, so the same curve
+    # still minimizes the smoothing functional, even very close to a knot.
+    knot = 1.0 + 1e-8
+    xi = np.insert(x, 2, knot)
+    yi = np.insert(y, 2, original(knot))
+    refined = csaps.CubicSmoothingSpline(xi, yi, weights=np.insert(weights, 2, 4.0), smooth=smooth)
+
+    for nu in (0, 1, 2):
+        np.testing.assert_allclose(refined(xi, nu=nu), original(xi, nu=nu), rtol=1e-10, atol=1e-10)
+
+
+def test_close_knots_on_a_wide_interval():
+    x = np.array([-1e6, -0.01, 0.0, 0.01, 1e6])
+    y = np.array([0.0, 1.0, 1.0, 1.0, 0.0])
+    fitted = csaps.CubicSmoothingSpline(x, y, smooth=0.5)
+
+    # By symmetry the two inner slopes must be equal and opposite.
+    left, right = fitted(x[[1, 3]], nu=1)
+    np.testing.assert_allclose(left, -right, rtol=1e-6)
+
+
+def test_missing_values_in_one_channel():
+    x = np.arange(5.0)
+    y = np.array([[1.0, 2.0, 4.0, 9.0, 8.0], [2.0, 3.0, np.nan, 1.0, 2.0]])
+    fitted = csaps.CubicSmoothingSpline(x, y)(x)
+    np.testing.assert_allclose(fitted[0], csaps.CubicSmoothingSpline(x, y[0])(x))
+    assert np.isnan(fitted[1]).all()
+
+
+def test_invalid_spline_system():
+    h = np.ones(2)
+    dy = np.zeros((2, 1))
+    solve = csaps.CubicSmoothingSpline._solve_spline
+
+    with pytest.raises(ValueError, match='non-finite'):
+        solve(h, dy, np.nan, np.ones(3))
+
+    # With both penalties zero the system is singular. LAPACK reports
+    # this through its status code.
+    with pytest.raises(np.linalg.LinAlgError):
+        solve(h, dy, 0.0, np.zeros(3))
+
+
 def test_cubic_bc_natural():
     np.random.seed(1234)
     x = np.linspace(0, 5, 20)
