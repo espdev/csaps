@@ -36,8 +36,11 @@ Implementation
 
 **csaps** is implemented as a pure (without C-extensions) Python modified port of MATLAB `CSAPS <https://www.mathworks.com/help/curvefit/csaps.html>`_ function
 that is an implementation of Fortran routine SMOOTH from `PGS <http://pages.cs.wisc.edu/~deboor/pgs/>`_
-(originally written by Carl de Boor). The implementation based on linear algebra routines and uses NumPy and sparse
-matrices from SciPy.
+(originally written by Carl de Boor). The implementation uses NumPy and SciPy's sparse and banded linear solvers.
+
+For smoothing with positive finite weights, a banded system solves for residuals, slopes, scaled curvatures
+and their rates of change together. Matching the first two derivatives at each knot avoids squaring reciprocal
+knot spacings in the solve when data sites are close. Natural cubic interpolation uses a tridiagonal system.
 
 Differences from smoothing splines in SciPy
 -------------------------------------------

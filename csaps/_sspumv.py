@@ -7,6 +7,7 @@ from functools import partial
 
 import numpy as np
 from scipy.interpolate import PPoly
+from scipy.linalg import get_lapack_funcs
 import scipy.sparse as sp
 import scipy.sparse.linalg as la
 
@@ -231,7 +232,7 @@ class CubicSmoothingSpline(
         return xdata, ydata, weights, shape, axis
 
     @staticmethod
-    def _compute_smooth(a, b):
+    def _compute_smooth(dx, w):
         """
         The calculation of the smoothing spline requires the solution of a
         linear system whose coefficient matrix has the form p*A + (1-p)*B, with
@@ -242,6 +243,7 @@ class CubicSmoothingSpline(
         def trace(m: sp.dia_matrix):
             return m.diagonal().sum()
 
+        a, b = CubicSmoothingSpline._smoothing_matrices(dx, w)
         return 1.0 / (1.0 + trace(a) / (6.0 * trace(b)))
 
     @staticmethod
@@ -269,10 +271,8 @@ class CubicSmoothingSpline(
         if not all(dx > 0):  # pragma: no cover
             raise ValueError("Items of 'xdata' vector must satisfy the condition: x1 < x2 < ... < xN")
 
-        dy = np.diff(y, axis=1)
-        dy_dx = dy / dx
-
         if pcount == 2:
+            dy_dx = np.diff(y, axis=1) / dx
             # The corner case for the data with 2 points (1 breaks interval)
             # In this case we have 2-ordered spline and linear interpolation in fact
             yi = y[:, 0][:, np.newaxis]
@@ -283,28 +283,24 @@ class CubicSmoothingSpline(
 
             return c, p
 
-        # Create diagonal sparse matrices
-        diags_r = np.vstack((dx[1:], 2 * (dx[1:] + dx[:-1]), dx[:-1]))
-        r = sp.spdiags(diags_r, [-1, 0, 1], pcount - 2, pcount - 2, format='csr')
-
-        dx_recip = 1.0 / dx
-        diags_qtw = np.vstack((dx_recip[:-1], -(dx_recip[1:] + dx_recip[:-1]), dx_recip[1:]))
-        diags_sqrw_recip = 1.0 / np.sqrt(w)
-
-        qtw = diags_csr(diags_qtw, [0, 1, 2], (pcount - 2, pcount)) @ diags_csr(diags_sqrw_recip, 0, (pcount, pcount))
-        qtw = qtw @ qtw.T
-
         p = smooth
 
         if normalizedsmooth:
             p = CubicSmoothingSpline._normalize_smooth(x, w, smooth)
         elif smooth is None:
-            p = CubicSmoothingSpline._compute_smooth(r, qtw)
+            p = CubicSmoothingSpline._compute_smooth(dx, w)
 
+        # For interpolation the curvature system is already tridiagonal.
+        # The coupled system needs positive finite weights for rescaling.
+        if 0.0 <= p < 1.0 and np.all((w > 0) & np.isfinite(w)):
+            return CubicSmoothingSpline._smooth_coefficients(dx, y, w, p, shape), p
+
+        r, qtw = CubicSmoothingSpline._smoothing_matrices(dx, w)
         pp = 6.0 * (1.0 - p)
 
         # Solve linear system for the 2nd derivatives
         a = pp * qtw + p * r
+        dy_dx = np.diff(y, axis=1) / dx
         b = np.diff(dy_dx, axis=1).T
 
         u = la.spsolve(a, b)
@@ -333,3 +329,115 @@ class CubicSmoothingSpline(
         c = np.vstack((c1, c2, c3, c4)).reshape(c_shape)
 
         return c, p
+
+    @staticmethod
+    def _smoothing_matrices(dx, w):
+        pcount = dx.size + 1
+        # Create diagonal sparse matrices
+        diags_r = np.vstack((dx[1:], 2 * (dx[1:] + dx[:-1]), dx[:-1]))
+        r = sp.spdiags(diags_r, [-1, 0, 1], pcount - 2, pcount - 2, format='csr')
+
+        dx_recip = 1.0 / dx
+        diags_qtw = np.vstack((dx_recip[:-1], -(dx_recip[1:] + dx_recip[:-1]), dx_recip[1:]))
+        diags_sqrw_recip = 1.0 / np.sqrt(w)
+
+        qtw = diags_csr(diags_qtw, [0, 1, 2], (pcount - 2, pcount)) @ diags_csr(diags_sqrw_recip, 0, (pcount, pcount))
+        qtw = qtw @ qtw.T
+
+        return r, qtw
+
+    @staticmethod
+    def _smooth_coefficients(dx, y, w, p, shape):
+        """Compute the cubic coefficients in units of the average knot spacing."""
+        # Work in units of the average interval. The integrated squared
+        # curvature scales with the inverse cube of the change in x units.
+        scale = dx.mean()
+        dx /= scale
+        fit = p * scale**3
+        b = (1.0 - p) / w
+        # Balance the two terms using the geometric mean of the
+        # extreme penalties. A common scale leaves the fit unchanged.
+        norm = fit + np.sqrt(b.min()) * np.sqrt(b.max())
+        a = fit / norm
+        b /= norm
+        b *= 6.0
+
+        # Subtract the straight line between the endpoints. It has zero
+        # curvature and reduces cancellation for nearly linear data.
+        trend = (y[:, -1] - y[:, 0]) / dx.size
+        dy = np.diff(y.T, axis=0) - dx[:, None] * trend
+
+        # Missing observations only invalidate their own channel.
+        missing = ~np.isfinite(dy).all(axis=0)
+        dy[:, missing] = 0.0
+        r, v, u, g = CubicSmoothingSpline._solve_spline(dx, dy, a, b)
+
+        c = np.empty((4, dx.size, y.shape[0]))
+        c[0] = (a / scale**3) * g
+        c[1] = (3.0 * a / scale**2) * u
+        c[2] = (v + trend) / scale
+        c[3] = y.T[:-1] + r
+        c[:, :, missing] = np.nan
+
+        return c.reshape((4, dx.size) + shape[1:])
+
+    @staticmethod
+    def _solve_spline(h, dy, a, b):
+        """Solve for residuals r, slopes v, scaled curvatures u and their rates of change g.
+
+        On interval i the fitted cubic, relative to y[i], is
+        r[i] + v[i] * t + 3 a u[i] * t**2 + a g[i] * t**3.
+        Matching values and the first two derivatives directly avoids
+        squaring reciprocal knot spacings in the curvature equations.
+
+        Interleave r[i], v[i], u[i], g[i]. The last knot has no outgoing
+        interval, so the final column is u[-1].
+        """
+        # Two diagonals on each side of the main diagonal. LAPACK needs
+        # two extra rows above them for fill-in during factorization.
+        bands = np.zeros((7, 4 * h.size + 3), order='F')
+        upper2, upper1, main, lower1, lower2 = bands[2:]
+
+        # Optimality at a knot: r[i] = b[i] * (g[i-1] - g[i]), with g zero
+        # outside the data. Solve for r/q to balance the coupling between
+        # residuals and derivatives when the fit is close to interpolation.
+        lower1[::4] = 1.0 / (1.0 + b)
+        penalty = lower1[::4] * b
+        q = np.sqrt(max(penalty.max(), np.finfo(float).tiny))
+        upper2[3::4] = penalty[:-1] / q
+        lower2[3::4] = -penalty[1:] / q
+
+        # Match values at the next knot. Scale the row by its larger
+        # residual or slope coefficient, including the right-hand side.
+        divisor = np.maximum(h, q)
+        lower2[:-3:4] = -q / divisor
+        upper2[4::4] = q / divisor
+        lower1[1:-2:4] = -h / divisor
+        main[2:-1:4] = -3.0 * a * h**2 / divisor
+        upper1[3::4] = -a * h**3 / divisor
+
+        # v[i+1] = v[i] + 6 a h[i] u[i] + 3 a h[i]**2 g[i]
+        lower2[1:-2:4] = -1.0
+        upper2[5::4] = 1.0
+        lower1[2:-1:4] = -6.0 * a * h
+        main[3::4] = -3.0 * a * h**2
+
+        # u[i+1] = u[i] + h[i] * g[i], with zero curvature at both ends.
+        lower2[2:-1:4] = -1.0
+        lower1[3::4] = -h
+        upper2[2::4] = 1.0
+        main[-1] = 1.0
+
+        rhs = np.zeros((bands.shape[1], dy.shape[1]), order='F')
+        np.divide(dy, -divisor[:, None], out=rhs[2:-1:4])
+        if not np.isfinite(bands).all():
+            raise ValueError('Spline system contains non-finite values')
+        gbsv = get_lapack_funcs('gbsv', (bands, rhs))
+        _, _, solution, info = gbsv(2, 2, bands, rhs, overwrite_ab=True, overwrite_b=True)
+        if info:
+            raise np.linalg.LinAlgError('Could not solve the spline system')
+
+        # Return the residual and derivatives at each left endpoint.
+        solution = solution[:-3]
+        solution[::4] *= q
+        return solution[::4], solution[1::4], solution[2::4], solution[3::4]
