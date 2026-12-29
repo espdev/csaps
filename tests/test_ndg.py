@@ -237,3 +237,17 @@ def test_evaluate_nu_extrapolate(nu: tuple, extrapolate: bool):
     y_pp = pp(xx, nu=nu, extrapolate=extrapolate)
 
     np.testing.assert_allclose(y_ss, y_pp, rtol=1e-05, atol=1e-08, equal_nan=True)
+
+
+def test_evaluate_uses_spline_extrapolation_setting():
+    x = ([1, 2, 3, 4], [1, 2, 3, 4])
+    xi = ([0, 2, 5], [2, 3, 5])
+    y = np.arange(16).reshape((4, 4))
+    ss = csaps.NdGridCubicSmoothingSpline(x, y, smooth=1.0)
+    ss.spline.extrapolate = False
+
+    pp = NdPPoly(ss.spline.c, x, extrapolate=False)
+    xx = tuple(np.meshgrid(*xi, indexing='ij'))
+
+    np.testing.assert_allclose(ss(xi), pp(xx), equal_nan=True)
+    np.testing.assert_allclose(ss(xi, extrapolate=True), pp(xx, extrapolate=True))

@@ -54,6 +54,8 @@ class NdGridSplinePPForm(ISplinePPForm[tuple[np.ndarray, ...], tuple[int, ...]],
 
     __module__ = 'csaps'
 
+    extrapolate: bool  # Stored by NdPPoly; missing in older SciPy stubs.
+
     @property
     def breaks(self) -> tuple[np.ndarray, ...]:
         return self.x
@@ -97,7 +99,7 @@ class NdGridSplinePPForm(ISplinePPForm[tuple[np.ndarray, ...], tuple[int, ...]],
 
         extrapolate : [*Optional*] bool
             Whether to extrapolate to out-of-bounds points based on first and last
-            intervals, or to return NaNs.
+            intervals, or to return NaNs. If None, use the stored extrapolation setting.
 
         Returns
         -------
@@ -117,7 +119,7 @@ class NdGridSplinePPForm(ISplinePPForm[tuple[np.ndarray, ...], tuple[int, ...]],
             nu = (0,) * len(x)
 
         if extrapolate is None:
-            extrapolate = True
+            extrapolate = self.extrapolate
 
         shape = tuple(x.size for x in x)
 
@@ -235,7 +237,7 @@ class NdGridCubicSmoothingSpline(
 
         extrapolate : [*Optional*] bool
             Whether to extrapolate to out-of-bounds points based on first and last
-            intervals, or to return NaNs.
+            intervals, or to return NaNs. If None, use the stored extrapolation setting.
 
         Returns
         -------
